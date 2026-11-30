@@ -10,7 +10,6 @@
   const defaultState = {
     activeTab: "itinerary",
     activeDayId: "day-1",
-    momMode: false,
     planB: {},
     customMeals: {},
     dayMemos: {},
@@ -21,7 +20,11 @@
 
   let state = loadState();
   let editingMealSlotId = null;
-  let ticketMetaIndex = {}; // { [trainId]: { fileName, fileType, size, updatedAt } }
+  let expandedAdvice = {};   // { [eventId]: boolean } -> default collapsed
+  let expandedRecos = {};    // { [mealSlotId]: boolean } -> default hidden
+  let expandedMemos = {};    // { [dayId]: boolean } -> default collapsed
+  let toolboxOpen = false;
+  let ticketMetaIndex = {};
   let activeBlobUrls = [];
 
   // ---------- Utilities ----------
@@ -49,12 +52,12 @@
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => el.classList.remove("show"), 2800);
+    showToast._t = setTimeout(() => el.classList.remove("show"), 2600);
   }
 
   async function copyText(text, label = "内容") {
     if (!text) {
-      showToast(`还没有填写${label}`);
+      showToast(`尚未填写${label}`);
       return;
     }
     try {
@@ -71,7 +74,7 @@
         document.execCommand("copy");
         showToast(`已复制${label}`);
       } catch {
-        showToast("当前环境不支持自动复制，请手动长按复制");
+        showToast("当前浏览器不支持自动复制，请手动复制");
       }
       ta.remove();
     }
@@ -94,6 +97,10 @@
   }
 
   // ---------- Persistence ----------
+  function structuredCloneCompat(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -114,19 +121,15 @@
     }
   }
 
-  function structuredCloneCompat(obj) {
-    return JSON.parse(JSON.stringify(obj));
-  }
-
   function saveState() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
-      // Ignore storage quota issues gracefully
+      // Ignore quota issues
     }
   }
 
-  // ---------- IndexedDB for Local Private Ticket Files ----------
+  // ---------- IndexedDB for Local Ticket Attachments ----------
   function openTicketDB() {
     return new Promise((resolve, reject) => {
       if (!window.indexedDB) {
@@ -149,8 +152,7 @@
     try {
       const db = await openTicketDB();
       const tx = db.transaction(DB_STORE, "readonly");
-      const store = tx.objectStore(DB_STORE);
-      const req = store.getAll();
+      const req = tx.objectStore(DB_STORE).getAll();
       req.onsuccess = () => {
         const idx = {};
         for (const rec of req.result || []) {
@@ -165,7 +167,7 @@
         renderCurrentView();
       };
     } catch {
-      // IndexedDB unavailable in some restricted private modes
+      // Ignore unavailable IndexedDB
     }
   }
 
@@ -192,11 +194,10 @@
         size: file.size,
         updatedAt: Date.now()
       };
-      showToast(`已将 ${file.name} 安全保存到本机票夹`);
+      showToast(`已保存车票文件：${file.name}`);
       renderCurrentView();
-    } catch (err) {
-      showToast("保存电子票失败，请重试或换一张图片/PDF");
-      console.error(err);
+    } catch {
+      showToast("保存电子票失败，请重试");
     }
   }
 
@@ -220,96 +221,64 @@
         tx.onerror = () => rej(tx.error);
       });
       delete ticketMetaIndex[trainId];
-      showToast("已删除本机保存的车票附件");
+      showToast("已移除本地车票附件");
       renderCurrentView();
     } catch {
-      showToast("删除失败");
+      showToast("移除失败");
     }
   }
 
-  // ---------- Countdown & Initialization ----------
-  function updateCountdown() {
-    const pill = document.getElementById("countdown-pill");
-    if (!pill) return;
-    const now = new Date();
-    const todayMid = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const startMid = new Date(2026, 11, 18); // Dec 18, 2026
-    const endMid = new Date(2026, 11, 24);   // Dec 24, 2026
-    const diffDays = Math.round((startMid - todayMid) / 86400000);
-
-    if (diffDays > 0) {
-      pill.textContent = `⏳ 距出发还有 ${diffDays} 天`;
-    } else if (todayMid <= endMid) {
-      const dayNum = Math.round((todayMid - startMid) / 86400000) + 1;
-      pill.textContent = `🚆 旅途第 ${dayNum} / 7 天`;
-    } else {
-      pill.textContent = `✨ 美东暖冬回忆归档`;
-    }
-  }
-
-  function applyMomMode() {
-    document.body.classList.toggle("mom-mode", Boolean(state.momMode));
-    const btn = document.getElementById("btn-mom-mode");
+  // ---------- Navigation & Toolbox Menu ----------
+  function setToolboxOpen(open) {
+    toolboxOpen = open;
+    const menu = document.getElementById("toolbox-menu");
+    const btn = document.getElementById("btn-toolbox");
+    if (menu) menu.classList.toggle("hidden", !open);
     if (btn) {
-      btn.classList.toggle("active", Boolean(state.momMode));
-      btn.innerHTML = state.momMode
-        ? `<span>🔍</span><span class="btn-label-desktop">已开大字</span>`
-        : `<span>🔍</span><span class="btn-label-desktop">大字模式</span>`;
+      btn.setAttribute("aria-expanded", String(open));
+      btn.classList.toggle("active", open || state.activeTab !== "itinerary");
     }
   }
 
-  // ---------- Navigation Rendering ----------
   function renderNavigation() {
-    // Desktop nav items
-    document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tab === state.activeTab);
-    });
-    // Mobile bottom tabs
-    document.querySelectorAll(".mobile-tab[data-tab]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tab === state.activeTab);
-    });
-
-    const sidebarDaysWrap = document.getElementById("sidebar-days-wrap");
-    const mobileDayStrip = document.getElementById("mobile-day-strip");
-    const showDays = state.activeTab === "itinerary";
-
-    if (sidebarDaysWrap) sidebarDaysWrap.classList.toggle("hidden", !showDays);
-    if (mobileDayStrip) mobileDayStrip.classList.toggle("hidden", !showDays);
-
-    if (!showDays) return;
-
-    const sidebarList = document.getElementById("sidebar-days-list");
-    if (sidebarList) {
-      sidebarList.innerHTML = DATA.days
-        .map((d) => {
-          const hotel = DATA.hotels.find((h) => h.id === d.hotelId);
-          const isActive = d.id === state.activeDayId;
-          return `
-            <button type="button" class="day-nav-btn ${isActive ? "active" : ""}" data-day="${d.id}">
-              <div class="day-nav-top">
-                <span>Day ${d.dayNum} · ${escapeHtml(d.dateShort)}</span>
-                <span>${escapeHtml(d.weekday.split(" ")[0])}</span>
-              </div>
-              <div class="day-nav-city">${escapeHtml(d.city)}</div>
-              <div class="day-nav-hotel">🏨 ${escapeHtml(hotel ? hotel.shortName : "")}</div>
-            </button>
-          `;
-        })
-        .join("");
+    const btnToolbox = document.getElementById("btn-toolbox");
+    const btnBack = document.getElementById("btn-back-itinerary");
+    if (btnToolbox) {
+      const labels = {
+        tickets: "工具箱 · Amtrak",
+        tools: "工具箱 · 清单",
+        help: "工具箱 · 求助卡",
+        itinerary: "工具箱"
+      };
+      btnToolbox.textContent = labels[state.activeTab] || "工具箱";
+      btnToolbox.classList.toggle("active", toolboxOpen || state.activeTab !== "itinerary");
+    }
+    if (btnBack) {
+      btnBack.classList.toggle("hidden", state.activeTab === "itinerary");
     }
 
-    if (mobileDayStrip) {
-      mobileDayStrip.innerHTML = DATA.days
+    document.querySelectorAll(".toolbox-item[data-tab]").forEach((item) => {
+      item.classList.toggle("active", item.dataset.tab === state.activeTab && item.dataset.tab !== "itinerary");
+    });
+
+    const bottomList = document.getElementById("bottom-day-list");
+    if (bottomList) {
+      bottomList.innerHTML = DATA.days
         .map((d) => {
-          const isActive = d.id === state.activeDayId;
+          const isActive = state.activeTab === "itinerary" && d.id === state.activeDayId;
           return `
-            <button type="button" class="day-pill ${isActive ? "active" : ""}" data-day="${d.id}">
-              <div class="day-pill-date">${escapeHtml(d.dateShort)} · D${d.dayNum}</div>
-              <div class="day-pill-city">${escapeHtml(d.city)}</div>
+            <button type="button" class="day-tab-btn ${isActive ? "active" : ""}" data-day="${d.id}">
+              <span class="d-num">D${d.dayNum}</span>
+              <span class="d-date">${escapeHtml(d.dateShort)} ${escapeHtml(d.weekdayShort)}</span>
             </button>
           `;
         })
         .join("");
+
+      const activeBtn = bottomList.querySelector(".day-tab-btn.active");
+      if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+        activeBtn.scrollIntoView({ inline: "nearest", block: "nearest" });
+      }
     }
   }
 
@@ -337,402 +306,361 @@
     const isRainMode = Boolean(state.planB[day.id]);
     const hotelQuery = `${hotel.name}, ${hotel.address}`;
     const memoVal = state.dayMemos[day.id] || "";
+    const isMemoOpen = Boolean(expandedMemos[day.id]);
 
     return `
-      <section class="day-hero">
-        <div class="day-hero-meta">
-          <span class="hero-chip">Day ${day.dayNum} / 7</span>
-          <span class="hero-chip">${escapeHtml(day.date)} · ${escapeHtml(day.weekday)}</span>
-          <span class="hero-chip city">📍 ${escapeHtml(day.cityEn)}</span>
+      <section class="overview-box" aria-label="今日总览">
+        <div class="overview-head">
+          <h1 class="overview-title">${escapeHtml(day.overviewTitle)}</h1>
+          <span class="overview-date-tag">D${day.dayNum} · ${escapeHtml(day.date)} ${escapeHtml(day.weekdayShort)}</span>
         </div>
-        <h2>${escapeHtml(day.title)}</h2>
-        <p class="day-hero-highlight">${escapeHtml(day.dayHighlight)}</p>
-        <div class="hero-env-row">
-          <span>🌡️ 气温参考：${escapeHtml(day.weather)}</span>
-          <span>🌇 日落时间：${escapeHtml(day.sunset)}</span>
-        </div>
-      </section>
 
-      <section class="card hotel-card">
-        <div class="card-kicker">今日入住酒店 · ${escapeHtml(hotel.nights)}</div>
-        <a class="card-title-link" href="${mapsPlaceUrl(hotelQuery)}" target="_blank" rel="noopener noreferrer">
-          <span>🏨 ${escapeHtml(hotel.name)}</span>
-          <span aria-hidden="true">↗</span>
-        </a>
-        <p class="address-line">📍 ${escapeHtml(hotel.address)}</p>
-        <p class="address-line">🚇 ${escapeHtml(hotel.metro)}</p>
-        <div class="tip-box">💡 ${escapeHtml(hotel.tips)}</div>
+        <div class="overview-grid">
+          <div class="overview-row">
+            <span class="overview-label">入住酒店 · ${escapeHtml(hotel.nights)}</span>
+            <span class="overview-value">${escapeHtml(hotel.name)}</span>
+            <span class="small-note">${escapeHtml(hotel.address)}</span>
+            ${
+              hotelMeta.confCode
+                ? `<span class="small-note" style="color:var(--orange); font-weight:700;">酒店确认号：${escapeHtml(hotelMeta.confCode)}</span>`
+                : ""
+            }
+            <div class="action-row">
+              <a class="btn-flat btn-orange" href="${mapsPlaceUrl(hotelQuery)}" target="_blank" rel="noopener noreferrer">Google Maps</a>
+              <button class="btn-flat" type="button" data-copy="${escapeHtml(hotel.address)}" data-copy-label="酒店地址">复制地址</button>
+              <button class="btn-flat btn-ghost" type="button" data-edit-hotel-conf="${hotel.id}">
+                ${hotelMeta.confCode ? "修改确认号" : "记录确认号"}
+              </button>
+            </div>
+          </div>
+
+          <div class="overview-metrics">
+            <div>
+              <span class="overview-label">气温参考</span>
+              <div class="overview-value">${escapeHtml(day.weather)}</div>
+            </div>
+            <div>
+              <span class="overview-label">日落时间</span>
+              <div class="overview-value">${escapeHtml(day.sunset)}</div>
+            </div>
+          </div>
+
+          <div class="planb-row">
+            <span class="overview-label" style="color:var(--ink);">天气备选切换</span>
+            <div class="seg-switch" role="group" aria-label="Plan B 切换">
+              <button type="button" class="${!isRainMode ? "active" : ""}" data-set-planb="${day.id}" data-val="0">常规行程</button>
+              <button type="button" class="${isRainMode ? "active orange" : ""}" data-set-planb="${day.id}" data-val="1">室内 Plan B</button>
+            </div>
+          </div>
+        </div>
+
         ${
-          hotelMeta.confCode
-            ? `<div class="tip-box" style="background: var(--green-soft); color: var(--green);">🔑 本机备忘酒店确认号：<strong>${escapeHtml(hotelMeta.confCode)}</strong></div>`
+          isRainMode
+            ? `
+          <div class="planb-detail">
+            <strong>${escapeHtml(day.planB.title)}</strong>
+            <div>${escapeHtml(day.planB.summary)}</div>
+            <ul>
+              ${day.planB.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}
+            </ul>
+            ${
+              day.planB.spots && day.planB.spots.length
+                ? `<div class="action-row">
+                     ${day.planB.spots
+                       .map(
+                         (sp) =>
+                           `<a class="btn-flat btn-orange-outline" href="${mapsPlaceUrl(`${sp.nameEn}, ${sp.address}`)}" target="_blank" rel="noopener noreferrer">Google Maps · ${escapeHtml(sp.name)}</a>`
+                       )
+                       .join("")}
+                   </div>`
+                : ""
+            }
+          </div>
+        `
             : ""
         }
-        <div class="btn-row">
-          <a class="btn btn-maps" href="${mapsPlaceUrl(hotelQuery)}" target="_blank" rel="noopener noreferrer">
-            📍 Google Maps 导航到酒店
-          </a>
-          <button class="btn" type="button" data-copy="${escapeHtml(hotel.address)}" data-copy-label="酒店英文地址">
-            📋 复制英文地址（打车用）
-          </button>
-          <button class="btn" type="button" data-edit-hotel-conf="${hotel.id}">
-            🔐 ${hotelMeta.confCode ? "修改确认号" : "私密记录确认号"}
-          </button>
+      </section>
+
+      <section aria-label="今日时间线">
+        <div class="timeline-header">
+          <h2 class="timeline-heading">时间线安排</h2>
+          <span class="small-note">细节默认折叠，点击展开</span>
+        </div>
+
+        <div class="timeline-list">
+          ${day.events.map((ev) => renderTimelineItem(day, ev)).join("")}
         </div>
       </section>
 
-      <section class="planb-bar">
-        <div>
-          <strong>出行天气模式切换</strong>
-          <div class="small-note">如遇大风、雨雪或妈妈走累了，可随时切换室内备选方案</div>
-        </div>
-        <div class="planb-switch" role="group" aria-label="天气模式">
-          <button type="button" class="${!isRainMode ? "active" : ""}" data-set-planb="${day.id}" data-val="0">
-            ☀️ 常规推荐行程
-          </button>
-          <button type="button" class="${isRainMode ? "active rain" : ""}" data-set-planb="${day.id}" data-val="1">
-            ☔ 雨雪室内 Plan B
+      <section class="memo-strip">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <button class="btn-flat btn-ghost" type="button" data-toggle-memo="${day.id}">
+            ${isMemoOpen ? "− 收起当日备忘" : `+ 当日备忘${memoVal.trim() ? "（已填写）" : ""}`}
           </button>
         </div>
-      </section>
-
-      ${
-        isRainMode
-          ? `
-        <section class="planb-panel">
-          <h3>${escapeHtml(day.planB.title)}</h3>
-          <p style="margin:0; font-size:0.92rem;">${escapeHtml(day.planB.summary)}</p>
-          <ul>
-            ${day.planB.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}
-          </ul>
-          ${
-            day.planB.spots && day.planB.spots.length
-              ? `<div class="btn-row">
-                  ${day.planB.spots
-                    .map(
-                      (sp) => `
-                    <a class="btn btn-maps" href="${mapsPlaceUrl(`${sp.nameEn}, ${sp.address}`)}" target="_blank" rel="noopener noreferrer">
-                      📍 导航备选：${escapeHtml(sp.name)}
-                    </a>
-                  `
-                    )
-                    .join("")}
-                </div>`
-              : ""
-          }
-        </section>
-      `
-          : ""
-      }
-
-      <section class="timeline" aria-label="今日精确时间安排">
-        ${day.events.map((ev) => renderEventCard(day, ev)).join("")}
-      </section>
-
-      <section class="card day-memo-card">
-        <div class="card-kicker">📝 Day ${day.dayNum} 随手备忘</div>
-        <p class="small-note" style="margin:0 0 8px;">写下今天临时要带的东西、买票提醒或给妈妈看的注意事项（会自动保存在本机，并可扫码同步到手机）：</p>
-        <textarea class="input" data-day-memo="${day.id}" placeholder="例如：明天 06:45 出发前检查护照和保温杯；晚上回房间提前定好外卖…">${escapeHtml(memoVal)}</textarea>
+        ${
+          isMemoOpen
+            ? `<div style="margin-top:10px;">
+                 <textarea class="input" rows="3" data-day-memo="${day.id}" placeholder="写下当日备忘，自动保存并可同步到手机…">${escapeHtml(memoVal)}</textarea>
+               </div>`
+            : ""
+        }
       </section>
     `;
   }
 
-  function renderEventCard(day, ev) {
-    const typeClass = `type-${ev.type}`;
-    const optionalClass = ev.isOptional ? "optional-spot" : "";
+  function renderTimelineItem(day, ev) {
+    const typeClass = `is-${ev.type}`;
     const placeQuery = ev.titleEn && ev.address ? `${ev.titleEn}, ${ev.address}` : ev.address || ev.titleEn || ev.title;
-    const hasDir = Boolean(ev.prevAddress && ev.address);
+    const isAdviceOpen = Boolean(expandedAdvice[ev.id]);
+    const hasAdvice = Boolean(
+      ev.transitFromPrev ||
+      ev.durationNote ||
+      ev.details ||
+      ev.ticketInfo ||
+      ev.bookingUrl ||
+      (ev.prevAddress && ev.address) ||
+      ev.type === "train"
+    );
 
-    let extraHtml = "";
+    let tagHtml = "";
+    if (ev.type === "train") tagHtml = `<span class="tl-tag orange">AMTRAK</span>`;
+    else if (ev.type === "dining") tagHtml = `<span class="tl-tag orange">${escapeHtml(ev.mealLabel || "餐饮")}</span>`;
+    else if (ev.isOptional) tagHtml = `<span class="tl-tag">可选</span>`;
 
-    // Ticket / reservation info
-    if (ev.ticketInfo || ev.bookingUrl) {
-      extraHtml += `
-        <div class="ticket-box">
-          <div><strong>🎫 门票与预约规则：</strong>${escapeHtml(ev.ticketInfo || "")}</div>
-          ${
-            ev.bookingUrl
-              ? `<div class="btn-row" style="margin-top:8px;">
-                   <a class="btn btn-primary" href="${escapeHtml(ev.bookingUrl)}" target="_blank" rel="noopener noreferrer">
-                     🔗 ${escapeHtml(ev.bookingLabel || "前往官方预约页面")} ↗
-                   </a>
-                 </div>`
-              : ""
-          }
-        </div>
-      `;
-    }
-
-    // Train inline action box
+    let trainSummaryHtml = "";
+    let trainActionHtml = "";
     if (ev.type === "train" && ev.trainId) {
       const tr = DATA.trains.find((t) => t.id === ev.trainId);
       const tMeta = state.trainMeta[ev.trainId] || {};
       const hasFile = Boolean(ticketMetaIndex[ev.trainId]);
-      extraHtml += `
-        <div class="ticket-box" style="background: var(--amtrak-soft); border-color: rgba(0,76,122,0.22);">
-          <div><strong>🚆 车次参考：</strong>${escapeHtml(tMeta.trainNo || tr.matchedTrain)}</div>
-          <div style="margin-top:4px;"><strong>⏰ 候车与检票：</strong>${escapeHtml(tr.arriveStationTarget)}。${escapeHtml(tr.boardingTips)}</div>
-          ${
-            tMeta.confCode || tMeta.carSeat
-              ? `<div style="margin-top:6px; color: var(--amtrak);">
-                   ${tMeta.confCode ? `<strong>预订号：</strong>${escapeHtml(tMeta.confCode)}` : ""}
-                   ${tMeta.carSeat ? ` &nbsp;|&nbsp; <strong>车厢/座位：</strong>${escapeHtml(tMeta.carSeat)}` : ""}
-                 </div>`
-              : ""
-          }
-          <div class="btn-row">
-            ${
-              hasFile
-                ? `<button class="btn btn-green" type="button" data-view-ticket="${tr.id}">🎫 打开本地电子票 / 二维码</button>`
-                : `<button class="btn btn-amtrak-soft" type="button" data-goto-vault="${tr.id}">📎 上传/绑定本段车票</button>`
-            }
-            ${
-              tMeta.confCode
-                ? `<button class="btn" type="button" data-copy="${escapeHtml(tMeta.confCode)}" data-copy-label="Amtrak 预订号">📋 复制预订号</button>`
-                : ""
-            }
-            <a class="btn btn-amtrak" href="https://www.amtrak.com/" target="_blank" rel="noopener noreferrer">
-              🚆 去 Amtrak 查票 (My Trip) ↗
-            </a>
-            <a class="btn btn-amtrak-soft" href="https://www.amtrak.com/track-your-train.html" target="_blank" rel="noopener noreferrer">
-              ⏱️ 查列车实时晚点 ↗
-            </a>
-          </div>
+      const showTrainNo = tMeta.trainNo || tr.trainNumber;
+
+      trainSummaryHtml = `
+        <div class="tl-train-summary">
+          <strong>${escapeHtml(showTrainNo)}</strong> · ${escapeHtml(tr.fromCode)} ${escapeHtml(tr.depTime)} → ${escapeHtml(tr.toCode)} ${escapeHtml(tr.arrTime)}（${escapeHtml(tr.duration)}）
+          ${tMeta.confCode ? ` · 预订号 <strong>${escapeHtml(tMeta.confCode)}</strong>` : ""}
         </div>
       `;
-    }
 
-    // Dining interactive selector & custom editor
-    if (ev.type === "dining" && ev.mealSlotId) {
-      extraHtml += renderMealSlot(day, ev);
-    }
-
-    // Map buttons (skip duplicate map buttons on custom dining if already inside custom block, still keep attraction/hotel/station map)
-    let mapButtonsHtml = "";
-    if (ev.address) {
-      const placeLabel =
-        ev.type === "hotel"
-          ? "Google Maps 导航到酒店"
-          : ev.type === "train"
-          ? "Google Maps 导航到到达站"
-          : ev.type === "dining"
-          ? "Google Maps 看默认美食区"
-          : "Google Maps 导航到景点";
-      mapButtonsHtml = `
-        <div class="btn-row">
-          <a class="btn btn-maps" href="${mapsPlaceUrl(placeQuery)}" target="_blank" rel="noopener noreferrer">
-            📍 ${placeLabel}
-          </a>
-          ${
-            hasDir
-              ? `<a class="btn btn-dir" href="${mapsDirUrl(ev.prevAddress, ev.address, ev.travelMode || "walking")}" target="_blank" rel="noopener noreferrer">
-                   🧭 从上一站路线（${ev.travelMode === "driving" ? "打车" : ev.travelMode === "transit" ? "地铁/轨道" : "步行"}）
-                 </a>`
-              : ""
-          }
-        </div>
-      `;
-    }
-
-    return `
-      <article class="event-card ${typeClass} ${optionalClass}">
-        <div class="event-head">
-          <span class="time-pill">🕒 ${escapeHtml(ev.time)}${ev.endTime ? ` – ${escapeHtml(ev.endTime)}` : ""}</span>
-          ${
-            ev.ticketBadge
-              ? `<span class="status-pill ${escapeHtml(ev.ticketUrgency || "neutral")}">${escapeHtml(ev.ticketBadge)}</span>`
-              : ""
-          }
-        </div>
-
+      trainActionHtml = `
+        <a class="btn-flat btn-orange" href="https://www.amtrak.com/" target="_blank" rel="noopener noreferrer">Amtrak 查票</a>
+        <a class="btn-flat" href="https://www.amtrak.com/track-your-train.html" target="_blank" rel="noopener noreferrer">实时状态</a>
         ${
-          ev.transitFromPrev
-            ? `<div class="transit-banner"><span>➡️</span><span>${escapeHtml(ev.transitFromPrev)}</span></div>`
+          hasFile
+            ? `<button class="btn-flat btn-black" type="button" data-view-ticket="${tr.id}">本地电子票</button>`
+            : `<button class="btn-flat" type="button" data-goto-vault="${tr.id}">绑定车票</button>`
+        }
+        ${
+          tMeta.confCode
+            ? `<button class="btn-flat btn-ghost" type="button" data-copy="${escapeHtml(tMeta.confCode)}" data-copy-label="预订号">复制预订号</button>`
             : ""
         }
+      `;
+    }
 
-        <div class="event-title-wrap">
-          ${
-            ev.address
-              ? `<a class="card-title-link" href="${mapsPlaceUrl(placeQuery)}" target="_blank" rel="noopener noreferrer">
-                   <span>${escapeHtml(ev.title)}</span><span aria-hidden="true">↗</span>
-                 </a>`
-              : `<strong style="font-size:1.1rem;">${escapeHtml(ev.title)}</strong>`
-          }
-          ${ev.titleEn ? `<span class="en-sub">${escapeHtml(ev.titleEn)}</span>` : ""}
-        </div>
+    let diningPrimaryHtml = "";
+    let diningExtraHtml = "";
+    if (ev.type === "dining" && ev.mealSlotId) {
+      const slotId = ev.mealSlotId;
+      const saved = state.customMeals[slotId];
+      const isEditing = editingMealSlotId === slotId;
+      const isRecosOpen = Boolean(expandedRecos[slotId]);
 
-        ${ev.durationNote ? `<div class="duration-note">⏱️ ${escapeHtml(ev.durationNote)}</div>` : ""}
-        ${ev.details ? `<p class="event-desc">${escapeHtml(ev.details)}</p>` : ""}
-        ${ev.address ? `<p class="address-line">📍 ${escapeHtml(ev.address)}</p>` : ""}
-
-        ${mapButtonsHtml}
-        ${extraHtml}
-      </article>
-    `;
-  }
-
-  function renderMealSlot(day, ev) {
-    const slotId = ev.mealSlotId;
-    const saved = state.customMeals[slotId];
-    const isEditing = editingMealSlotId === slotId;
-
-    let selectedHtml = "";
-    if (saved && saved.name) {
-      const mealQuery = saved.address ? `${saved.name}, ${saved.address}` : `${saved.name}, ${day.cityEn}`;
-      selectedHtml = `
-        <div class="selected-meal-banner">
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
-            <div>
-              <span class="status-pill" style="background:#FEF3C7; color:#92400E;">⭐ 已选定本餐计划</span>
-              <div style="font-size:1.05rem; font-weight:800; margin-top:4px;">${escapeHtml(saved.name)}</div>
-              ${saved.time ? `<div class="small-note">🕒 计划用餐时间：${escapeHtml(saved.time)}</div>` : ""}
-              ${saved.address ? `<div class="small-note">📍 ${escapeHtml(saved.address)}</div>` : ""}
-              ${saved.note ? `<div style="font-size:0.88rem; margin-top:4px;">📝 ${escapeHtml(saved.note)}</div>` : ""}
+      if (saved && saved.name) {
+        const mealQuery = saved.address ? `${saved.name}, ${saved.address}` : `${saved.name}, ${day.cityEn}`;
+        diningPrimaryHtml = `
+          <div class="tl-selected-meal">
+            <strong>已选餐厅：${escapeHtml(saved.name)}</strong>
+            ${saved.time ? ` · ${escapeHtml(saved.time)}` : ""}
+            ${saved.note ? `<div class="small-note" style="color:var(--ink); margin-top:2px;">${escapeHtml(saved.note)}</div>` : ""}
+            <div class="action-row" style="margin-top:6px;">
+              <a class="btn-flat btn-orange" href="${mapsPlaceUrl(mealQuery)}" target="_blank" rel="noopener noreferrer">Google Maps</a>
+              <button class="btn-flat" type="button" data-open-meal-form="${slotId}">修改</button>
+              <button class="btn-flat btn-ghost" type="button" data-clear-meal="${slotId}">清除</button>
             </div>
           </div>
-          <div class="btn-row">
-            <a class="btn btn-maps" href="${mapsPlaceUrl(mealQuery)}" target="_blank" rel="noopener noreferrer">
-              📍 Google Maps 导航去这家餐厅
-            </a>
+        `;
+      }
+
+      const formVal = saved || { name: "", address: "", time: ev.time || "", note: "" };
+      if (isEditing) {
+        diningExtraHtml += `
+          <form class="meal-form" data-meal-form="${slotId}">
+            <div style="font-weight:750;">自定义「${escapeHtml(ev.mealLabel || "餐厅")}」</div>
+            <div class="field-group">
+              <label>餐厅名称（中文或英文，保存即生成 Google Maps 导航）*</label>
+              <input class="input" name="name" required placeholder="例如：Legal Sea Foods - Copley" value="${escapeHtml(formVal.name)}" />
+            </div>
+            <div class="field-group">
+              <label>地址或街区（选填）</label>
+              <input class="input" name="address" placeholder="例如：100 Huntington Ave, Boston, MA" value="${escapeHtml(formVal.address)}" />
+            </div>
+            <div class="field-group">
+              <label>用餐时间（选填）</label>
+              <input class="input" name="time" placeholder="例如：17:45" value="${escapeHtml(formVal.time)}" />
+            </div>
+            <div class="field-group">
+              <label>备注（选填）</label>
+              <input class="input" name="note" placeholder="例如：点蛤蜊浓汤、要温水" value="${escapeHtml(formVal.note)}" />
+            </div>
+            <div class="action-row" style="margin-top:0;">
+              <button class="btn-flat btn-orange" type="submit">保存</button>
+              <button class="btn-flat" type="button" data-cancel-meal-form="1">取消</button>
+            </div>
+          </form>
+        `;
+      }
+
+      if (isRecosOpen) {
+        const recos = (ev.recommendations || [])
+          .map((rec, idx) => {
+            const isChosen = saved && saved.name === rec.name;
+            const q = `${rec.nameEn || rec.name}, ${rec.address}`;
+            return `
+              <div class="reco-item ${isChosen ? "chosen" : ""}">
+                <div class="reco-head">
+                  <div>
+                    <strong>${escapeHtml(rec.name)}</strong>
+                    <div class="small-note">${escapeHtml(rec.nameEn || "")}</div>
+                  </div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <a class="btn-flat btn-orange-outline" href="${mapsPlaceUrl(q)}" target="_blank" rel="noopener noreferrer">Google Maps</a>
+                    <button class="btn-flat ${isChosen ? "btn-orange" : ""}" type="button" data-pick-reco="${slotId}" data-reco-idx="${idx}">
+                      ${isChosen ? "已选" : "选定"}
+                    </button>
+                  </div>
+                </div>
+                <div class="small-note" style="margin-top:4px;">${escapeHtml(rec.note)}</div>
+              </div>
+            `;
+          })
+          .join("");
+
+        diningExtraHtml += `<div class="tl-drawer"><div class="reco-list">${recos}</div></div>`;
+      }
+    }
+
+    // Advice Drawer (collapsed by default)
+    let adviceDrawerHtml = "";
+    if (isAdviceOpen && hasAdvice) {
+      const tr = ev.trainId ? DATA.trains.find((t) => t.id === ev.trainId) : null;
+      adviceDrawerHtml = `
+        <div class="tl-drawer">
+          ${ev.transitFromPrev ? `<div class="tl-drawer-row"><strong>交通建议：</strong>${escapeHtml(ev.transitFromPrev)}</div>` : ""}
+          ${ev.durationNote ? `<div class="tl-drawer-row"><strong>时长缓冲：</strong>${escapeHtml(ev.durationNote)}</div>` : ""}
+          ${ev.details ? `<div class="tl-drawer-row"><strong>说明：</strong>${escapeHtml(ev.details)}</div>` : ""}
+          ${tr ? `<div class="tl-drawer-row"><strong>经停与登车：</strong>${escapeHtml(tr.stopsNote)}<br/>${escapeHtml(tr.arriveStationTarget)}。${escapeHtml(tr.boardingTips)}</div>` : ""}
+          ${ev.ticketInfo ? `<div class="tl-drawer-row"><strong>票务：</strong>${escapeHtml(ev.ticketInfo)}</div>` : ""}
+          ${ev.address ? `<div class="tl-drawer-row"><strong>地址：</strong>${escapeHtml(ev.address)}</div>` : ""}
+          <div class="action-row" style="margin-top:2px;">
             ${
-              ev.prevAddress
-                ? `<a class="btn btn-dir" href="${mapsDirUrl(ev.prevAddress, mealQuery, "driving")}" target="_blank" rel="noopener noreferrer">
-                     🧭 从上一站怎么去
-                   </a>`
+              ev.prevAddress && ev.address
+                ? `<a class="btn-flat" href="${mapsDirUrl(ev.prevAddress, ev.address, ev.travelMode || "walking")}" target="_blank" rel="noopener noreferrer">从上一站路线</a>`
                 : ""
             }
-            <button class="btn" type="button" data-open-meal-form="${slotId}">✏️ 修改</button>
-            <button class="btn" type="button" data-clear-meal="${slotId}">恢复未选</button>
+            ${
+              ev.bookingUrl
+                ? `<a class="btn-flat btn-orange-outline" href="${escapeHtml(ev.bookingUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ev.bookingLabel || "官网预约")}</a>`
+                : ""
+            }
           </div>
         </div>
       `;
     }
 
-    const recos = (ev.recommendations || [])
-      .map((rec, idx) => {
-        const isChosen = saved && saved.name === rec.name;
-        const q = `${rec.nameEn || rec.name}, ${rec.address}`;
-        return `
-          <div class="meal-reco-item ${isChosen ? "chosen" : ""}">
-            <div class="meal-reco-head">
-              <div>
-                <strong>${escapeHtml(rec.name)}</strong>
-                <div class="small-note">${escapeHtml(rec.nameEn || "")}</div>
-              </div>
-              <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                <a class="btn btn-maps" style="min-height:34px; padding:5px 10px; font-size:0.8rem;" href="${mapsPlaceUrl(q)}" target="_blank" rel="noopener noreferrer">📍 地图</a>
-                <button class="btn ${isChosen ? "btn-primary" : ""}" style="min-height:34px; padding:5px 10px; font-size:0.8rem;" type="button" data-pick-reco="${slotId}" data-reco-idx="${idx}">
-                  ${isChosen ? "✓ 已选定" : "选为本餐"}
-                </button>
-              </div>
-            </div>
-            <div class="small-note" style="color:var(--ink);">${escapeHtml(rec.note)}</div>
-          </div>
-        `;
-      })
-      .join("");
+    // Primary inline action bar (kept ultra concise)
+    const mapLinkHtml = ev.address
+      ? `<a class="btn-flat btn-orange-outline" href="${mapsPlaceUrl(placeQuery)}" target="_blank" rel="noopener noreferrer">${ev.type === "train" ? "到达站地图" : "Google Maps"}</a>`
+      : "";
 
-    const formVal = saved || { name: "", address: "", time: ev.time || "", note: "" };
-    const formHtml = isEditing
-      ? `
-        <form class="meal-form" data-meal-form="${slotId}">
-          <div style="font-weight:750;">✏️ 手动自定义「${escapeHtml(ev.mealLabel || "本餐")}」</div>
-          <div class="field-group">
-            <label>餐厅名称（中文或英文，填完会自动生成 Google Maps 导航）*</label>
-            <input class="input" name="name" required placeholder="例如：Legal Sea Foods - Copley Place" value="${escapeHtml(formVal.name)}" />
-          </div>
-          <div class="field-group">
-            <label>餐厅地址或街区（选填，越精确导航越准）</label>
-            <input class="input" name="address" placeholder="例如：100 Huntington Ave, Boston, MA" value="${escapeHtml(formVal.address)}" />
-          </div>
-          <div class="field-group">
-            <label>计划用餐时间（选填）</label>
-            <input class="input" name="time" placeholder="例如：17:45" value="${escapeHtml(formVal.time)}" />
-          </div>
-          <div class="field-group">
-            <label>点菜/排队备注（选填）</label>
-            <input class="input" name="note" placeholder="例如：点蛤蜊浓汤、记得要温水" value="${escapeHtml(formVal.note)}" />
-          </div>
-          <div class="btn-row" style="margin-top:4px;">
-            <button class="btn btn-primary" type="submit">💾 保存并生成地图导航</button>
-            <button class="btn" type="button" data-cancel-meal-form="1">取消</button>
-          </div>
-        </form>
-      `
+    const mealButtonsHtml =
+      ev.type === "dining" && ev.mealSlotId
+        ? `<button class="btn-flat" type="button" data-open-meal-form="${ev.mealSlotId}">自定义餐厅</button>
+           <button class="btn-flat btn-ghost" type="button" data-toggle-recos="${ev.mealSlotId}">
+             ${expandedRecos[ev.mealSlotId] ? "隐藏推荐餐厅" : "+ 推荐餐厅"}
+           </button>`
+        : "";
+
+    const adviceToggleHtml = hasAdvice
+      ? `<button class="btn-flat btn-ghost" type="button" data-toggle-advice="${ev.id}">
+           ${isAdviceOpen ? "− 收起建议" : "+ 建议与细节"}
+         </button>`
       : "";
 
     return `
-      <div class="dining-section">
-        ${selectedHtml}
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-          <strong style="font-size:0.9rem;">🍽️ 顺路暖胃推荐 & 自定义餐厅</strong>
-          ${
-            !isEditing
-              ? `<button class="btn btn-primary" style="min-height:36px; padding:6px 12px; font-size:0.83rem;" type="button" data-open-meal-form="${slotId}">
-                   ✏️ 手动添加 / 修改餐厅
-                 </button>`
-              : ""
-          }
+      <article class="tl-item ${typeClass}">
+        <span class="tl-node" aria-hidden="true"></span>
+        <div class="tl-top">
+          <span class="tl-time">${escapeHtml(ev.time)}</span>
+          ${tagHtml}
         </div>
-        ${formHtml}
-        <div class="meal-reco-list">${recos}</div>
-      </div>
+        <h3 class="tl-title">${escapeHtml(ev.title)}</h3>
+        ${ev.titleEn ? `<div class="tl-title-en">${escapeHtml(ev.titleEn)}</div>` : ""}
+        ${trainSummaryHtml}
+        ${diningPrimaryHtml}
+        <div class="action-row">
+          ${ev.type === "train" ? trainActionHtml : ""}
+          ${mapLinkHtml}
+          ${mealButtonsHtml}
+          ${adviceToggleHtml}
+        </div>
+        ${diningExtraHtml}
+        ${adviceDrawerHtml}
+      </article>
     `;
   }
 
   function renderTicketVaultView() {
     return `
-      <section class="card" style="background: linear-gradient(135deg, #004C7A 0%, #0D3552 100%); color: #FFFFFF;">
-        <div class="card-kicker" style="color: #93D5FF;">Amtrak 东北走廊专列票夹</div>
-        <h2 style="margin: 4px 0 8px;">🎫 三段火车电子票与实时检票口</h2>
-        <p style="margin: 0; font-size: 0.92rem; color: #DCEEF9;">
-          所有确认号与上传的电子票 PDF / 二维码截图<strong>仅存储在你当前手机或电脑的本地浏览器里（不上传服务器）</strong>，即使后续把网页发布到 GitHub Pages 也不会泄露个人隐私。
-        </p>
-        <div class="btn-row">
-          <a class="btn" style="background:#FFFFFF; color:#004C7A;" href="https://www.amtrak.com/" target="_blank" rel="noopener noreferrer">
-            🚆 打开 Amtrak My Trip 查所有订单 ↗
-          </a>
-          <a class="btn" style="background:rgba(255,255,255,0.14); color:#FFFFFF; border-color:rgba(255,255,255,0.3);" href="https://www.amtrak.com/track-your-train.html" target="_blank" rel="noopener noreferrer">
-            ⏱️ Amtrak 实时列车正晚点 ↗
-          </a>
-        </div>
-      </section>
+      <div class="tool-header-bar">
+        <h2>Amtrak 车票夹</h2>
+        <button class="btn-flat btn-black" type="button" data-tab="itinerary">返回行程</button>
+      </div>
 
-      <div class="vault-grid">
+      <p class="small-note" style="margin:0;">
+        所有确认号与上传的电子票 PDF / 二维码截图仅保存在你当前设备的本地浏览器里（不上传服务器）。
+      </p>
+
+      <div class="action-row" style="margin-top:0;">
+        <a class="btn-flat btn-orange" href="https://www.amtrak.com/" target="_blank" rel="noopener noreferrer">Amtrak My Trip 查票</a>
+        <a class="btn-flat" href="https://www.amtrak.com/track-your-train.html" target="_blank" rel="noopener noreferrer">实时列车正晚点</a>
+      </div>
+
+      <div>
         ${DATA.trains
           .map((tr) => {
             const tMeta = state.trainMeta[tr.id] || {};
             const fileMeta = ticketMetaIndex[tr.id];
             return `
-              <article class="train-vault-card" id="vault-${tr.id}">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                  <span class="status-pill" style="background:var(--amtrak-soft); color:var(--amtrak);">${escapeHtml(tr.dateLabel)}</span>
-                  ${
-                    fileMeta
-                      ? `<span class="ticket-attached-badge">✓ 已绑定本地车票：${escapeHtml(fileMeta.fileName)}</span>`
-                      : `<span class="small-note">尚未上传电子票截图/PDF</span>`
-                  }
+              <section class="sub-block" id="vault-${tr.id}">
+                <div class="train-line-head">
+                  <div>
+                    <strong>${escapeHtml(tr.dateLabel)} · ${escapeHtml(tr.routeCn)}</strong>
+                  </div>
+                  <span class="train-no-badge">${escapeHtml(tMeta.trainNo || tr.trainNumber)}</span>
                 </div>
 
-                <h3 style="margin:10px 0 4px;">${escapeHtml(tr.routeCn)}</h3>
-                <div class="small-note">参考匹配车次：${escapeHtml(tr.matchedTrain)}</div>
-
-                <div class="train-route-hero">
+                <div class="train-times-bar">
                   <div>
-                    <div class="station-time">${escapeHtml(tr.depTime)}</div>
-                    <div class="station-code">${escapeHtml(tr.fromCode)} · ${escapeHtml(tr.fromName)}</div>
+                    <div class="t-big">${escapeHtml(tr.depTime)}</div>
+                    <div class="small-note">${escapeHtml(tr.fromCode)} · ${escapeHtml(tr.fromName)}</div>
                   </div>
                   <div style="text-align:center;">
-                    <div style="font-size:0.84rem; font-weight:700; color:var(--amtrak);">🚆 ${escapeHtml(tr.duration)}</div>
-                    <div style="font-size:0.76rem; color:var(--ink-muted);">发车前 3 分钟关闸</div>
+                    <div class="small-note" style="color:var(--ink); font-weight:700;">${escapeHtml(tr.duration)}</div>
+                    <div class="small-note">提前 3 分关闸</div>
                   </div>
                   <div style="text-align:right;">
-                    <div class="station-time">${escapeHtml(tr.arrTime)}</div>
-                    <div class="station-code">${escapeHtml(tr.toCode)} · ${escapeHtml(tr.toName)}</div>
+                    <div class="t-big">${escapeHtml(tr.arrTime)}</div>
+                    <div class="small-note">${escapeHtml(tr.toCode)} · ${escapeHtml(tr.toName)}</div>
                   </div>
                 </div>
 
-                <div class="tip-box">⏰ <strong>${escapeHtml(tr.arriveStationTarget)}</strong><br/>${escapeHtml(tr.boardingTips)}</div>
+                <div class="small-note" style="margin-top:8px; color:var(--ink);">
+                  <strong>${escapeHtml(tr.arriveStationTarget)}</strong><br/>
+                  ${escapeHtml(tr.stopsNote)}<br/>
+                  ${escapeHtml(tr.boardingTips)}
+                </div>
 
                 <div class="vault-inputs">
                   <div class="field-group">
@@ -740,35 +668,31 @@
                     <input class="input" data-train-meta="${tr.id}" data-field="confCode" placeholder="例如：A1B2C3" value="${escapeHtml(tMeta.confCode || "")}" />
                   </div>
                   <div class="field-group">
-                    <label>实际车次号 Train #</label>
-                    <input class="input" data-train-meta="${tr.id}" data-field="trainNo" placeholder="例如：Regional 120" value="${escapeHtml(tMeta.trainNo || "")}" />
+                    <label>车次号（默认精确班次）</label>
+                    <input class="input" data-train-meta="${tr.id}" data-field="trainNo" placeholder="${escapeHtml(tr.trainNumber)}" value="${escapeHtml(tMeta.trainNo || tr.trainNumber)}" />
                   </div>
                   <div class="field-group">
                     <label>车厢 / 座位备注</label>
-                    <input class="input" data-train-meta="${tr.id}" data-field="carSeat" placeholder="例如：Coach 3 · 12A/12B" value="${escapeHtml(tMeta.carSeat || "")}" />
+                    <input class="input" data-train-meta="${tr.id}" data-field="carSeat" placeholder="例如：Car 3 · 12A/12B" value="${escapeHtml(tMeta.carSeat || "")}" />
                   </div>
                 </div>
 
-                <div class="btn-row">
+                <div class="action-row" style="margin-top:12px;">
                   ${
                     fileMeta
-                      ? `<button class="btn btn-green" type="button" data-view-ticket="${tr.id}">🎫 全屏亮出本地车票 / 二维码</button>
-                         <button class="btn" type="button" data-del-ticket="${tr.id}">🗑️ 移除附件</button>`
+                      ? `<button class="btn-flat btn-orange" type="button" data-view-ticket="${tr.id}">打开本地车票（${escapeHtml(fileMeta.fileName)}）</button>
+                         <button class="btn-flat btn-ghost" type="button" data-del-ticket="${tr.id}">删除附件</button>`
                       : ""
                   }
-                  <label class="btn btn-amtrak-soft" style="cursor:pointer;">
-                    📎 ${fileMeta ? "更换车票 PDF / 截图" : "上传电子票 PDF / 截图到本机"}
+                  <label class="btn-flat" style="cursor:pointer;">
+                    ${fileMeta ? "更换 PDF / 截图" : "上传电子票 PDF / 截图"}
                     <input type="file" accept="application/pdf,image/*" data-upload-ticket="${tr.id}" class="hidden" />
                   </label>
-                  <button class="btn" type="button" data-copy-train-conf="${tr.id}">📋 复制预订号</button>
-                  <a class="btn btn-amtrak" href="https://www.amtrak.com/" target="_blank" rel="noopener noreferrer">
-                    🚆 打开 Amtrak 查票 ↗
-                  </a>
-                  <a class="btn btn-maps" href="${mapsPlaceUrl(`${tr.fromName}, ${tr.fromAddress}`)}" target="_blank" rel="noopener noreferrer">
-                    📍 导航到出发站
-                  </a>
+                  <button class="btn-flat" type="button" data-copy-train-conf="${tr.id}">复制预订号</button>
+                  <a class="btn-flat btn-black" href="https://www.amtrak.com/" target="_blank" rel="noopener noreferrer">Amtrak 查票</a>
+                  <a class="btn-flat btn-orange-outline" href="${mapsPlaceUrl(`${tr.fromName}, ${tr.fromAddress}`)}" target="_blank" rel="noopener noreferrer">出发站 Google Maps</a>
                 </div>
-              </article>
+              </section>
             `;
           })
           .join("")}
@@ -783,7 +707,7 @@
         .map((item) => {
           const checked = Boolean(state.checklist[item.id]);
           return `
-            <div class="check-item ${checked ? "checked" : ""}" data-toggle-check="${item.id}">
+            <div class="check-row ${checked ? "checked" : ""}" data-toggle-check="${item.id}">
               <input type="checkbox" ${checked ? "checked" : ""} aria-label="${escapeHtml(item.title)}" />
               <div style="flex:1;">
                 <div class="check-title" style="font-weight:700;">${escapeHtml(item.title)}</div>
@@ -791,9 +715,7 @@
                 ${
                   showLink && item.url
                     ? `<div style="margin-top:6px;">
-                         <a class="btn btn-primary" style="min-height:32px; padding:4px 10px; font-size:0.8rem;" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();">
-                           🔗 直达官网预约/核实 ↗
-                         </a>
+                         <a class="btn-flat btn-orange-outline" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();">官网预约 / 核实</a>
                        </div>`
                     : ""
                 }
@@ -804,46 +726,47 @@
         .join("");
 
     return `
-      <section class="card" style="border-left: 5px solid var(--urgent);">
-        <div class="card-kicker" style="color: var(--urgent);">🔥 距出发已不足 3 周 · 急需立刻抢票与核实清单</div>
-        <h2 style="margin:4px 0 10px; font-size:1.22rem;">景点预约 & 门票优惠追踪</h2>
-        <p class="small-note" style="margin:0 0 12px;">记住随身携带<strong>有效大学学生证</strong>（Barnes $5、费城艺术馆 $14、MIT 博物馆 $10 都要现场验看）与护照原件。</p>
+      <div class="tool-header-bar">
+        <h2>交通指南 · 预约与清单</h2>
+        <button class="btn-flat btn-black" type="button" data-tab="itinerary">返回行程</button>
+      </div>
+
+      <section class="sub-block" style="border-left:3px solid var(--orange);">
+        <div class="overview-label" style="color:var(--orange);">行前预约与优惠门票核查</div>
+        <div class="small-note" style="margin:4px 0 8px;">带好有效大学学生证（Barnes $5 / 费城艺术馆 $14 / MIT 博物馆 $10）与护照原件。</div>
         ${renderCheckGroup(wp.urgentBookings, true)}
       </section>
 
-      <section class="card">
-        <div class="card-kicker">🚇 三城地铁卡 & 手机闪付指南</div>
-        <h2 style="margin:4px 0 12px; font-size:1.22rem;">DC · 费城 · 波士顿 乘车不迷路</h2>
-        <div style="display:grid; gap:12px;">
-          ${DATA.transitGuides
-            .map(
-              (tg) => `
-              <div class="card transit-card ${tg.color}" style="padding:14px 16px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
-                  <strong>${escapeHtml(tg.city)}</strong>
-                  <span class="status-pill free">${escapeHtml(tg.badge)}</span>
-                </div>
-                <ul style="margin:0; padding-left:18px; font-size:0.9rem;">
-                  ${tg.points.map((p) => `<li style="margin-bottom:4px;">${escapeHtml(p)}</li>`).join("")}
-                </ul>
+      <section class="sub-block">
+        <div class="overview-label" style="margin-bottom:8px;">三城地铁卡与打车指南</div>
+        ${DATA.transitGuides
+          .map(
+            (tg) => `
+            <div style="padding:10px 0; border-bottom:1px solid var(--line);">
+              <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                <strong>${escapeHtml(tg.city)}</strong>
+                <span class="tl-tag orange">${escapeHtml(tg.badge)}</span>
               </div>
-            `
-            )
-            .join("")}
-        </div>
+              <ul style="margin:6px 0 0; padding-left:18px; font-size:0.86rem;">
+                ${tg.points.map((p) => `<li style="margin-bottom:3px;">${escapeHtml(p)}</li>`).join("")}
+              </ul>
+            </div>
+          `
+          )
+          .join("")}
       </section>
 
-      <section class="card">
-        <div class="card-kicker">❄️ 12 月中下旬气温与日落参考</div>
-        <div style="display:grid; gap:10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top:8px;">
+      <section class="sub-block">
+        <div class="overview-label" style="margin-bottom:8px;">12 月下旬气候与日落</div>
+        <div style="display:grid; gap:10px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
           ${wp.climateSummary
             .map(
               (c) => `
-              <div class="tip-box" style="margin:0;">
+              <div style="border:1px solid var(--line); padding:10px;">
                 <strong>${escapeHtml(c.city)}</strong>
-                <div class="small-note">🌡️ ${escapeHtml(c.temp)}</div>
-                <div class="small-note">🌇 日落：${escapeHtml(c.sunset)}</div>
-                <div style="font-size:0.86rem; margin-top:4px;">${escapeHtml(c.tip)}</div>
+                <div class="small-note">气温：${escapeHtml(c.temp)}</div>
+                <div class="small-note">日落：${escapeHtml(c.sunset)}</div>
+                <div class="small-note" style="color:var(--ink); margin-top:4px;">${escapeHtml(c.tip)}</div>
               </div>
             `
             )
@@ -851,13 +774,13 @@
         </div>
       </section>
 
-      <section class="card">
-        <div class="card-kicker">📱 出发前 1 周手机与软件准备</div>
+      <section class="sub-block">
+        <div class="overview-label" style="margin-bottom:4px;">软件与票务准备</div>
         ${renderCheckGroup(wp.preTripPrep)}
       </section>
 
-      <section class="card">
-        <div class="card-kicker">🧳 母女暖冬随身打包清单</div>
+      <section class="sub-block">
+        <div class="overview-label" style="margin-bottom:4px;">随身打包清单</div>
         ${renderCheckGroup(wp.packingList)}
       </section>
     `;
@@ -865,26 +788,27 @@
 
   function renderHelpCardsView() {
     return `
-      <section class="card">
-        <div class="card-kicker">🗣️ 母女出行沟通零压力</div>
-        <h2 style="margin:4px 0 6px; font-size:1.25rem;">大字英文求助展示卡</h2>
-        <p class="small-note" style="margin:0;">在酒店寄存行李、火车站找闸口、买学生票或餐厅点温水时，点击任一卡片<strong>「全屏大字展示」</strong>，直接把手机屏幕递给工作人员看即可！</p>
-      </section>
+      <div class="tool-header-bar">
+        <h2>英文求助展示卡</h2>
+        <button class="btn-flat btn-black" type="button" data-tab="itinerary">返回行程</button>
+      </div>
 
-      <div class="help-grid">
+      <p class="small-note" style="margin:0;">点击「全屏展示」即可将英文句子高对比度放大显示在手机屏幕上，方便直接向酒店前台、车站或餐厅员工出示。</p>
+
+      <div class="help-list">
         ${DATA.helpCards
           .map(
             (hc) => `
-            <article class="help-card">
+            <article class="help-item">
               <div>
-                <span class="status-pill hotel">${escapeHtml(hc.tag)}</span>
-                <h3 style="margin:8px 0 8px; font-size:1.06rem;">${escapeHtml(hc.cn)}</h3>
-                <div class="help-en">${escapeHtml(hc.en)}</div>
-                <div class="small-note" style="margin-top:8px;">💡 ${escapeHtml(hc.phoneticNote)}</div>
+                <span class="tl-tag">${escapeHtml(hc.tag)}</span>
+                <h3 style="margin:8px 0 6px; font-size:1rem;">${escapeHtml(hc.cn)}</h3>
+                <div class="help-en-box">${escapeHtml(hc.en)}</div>
+                <div class="small-note" style="margin-top:6px;">${escapeHtml(hc.phoneticNote)}</div>
               </div>
-              <div class="btn-row">
-                <button class="btn btn-primary" type="button" data-zoom-card="${hc.id}">🔍 全屏大字亮给对方看</button>
-                <button class="btn" type="button" data-copy="${escapeHtml(hc.en)}" data-copy-label="英文句子">📋 复制</button>
+              <div class="action-row" style="margin-top:4px;">
+                <button class="btn-flat btn-orange" type="button" data-zoom-card="${hc.id}">全屏展示</button>
+                <button class="btn-flat" type="button" data-copy="${escapeHtml(hc.en)}" data-copy-label="英文句子">复制</button>
               </div>
             </article>
           `
@@ -894,7 +818,7 @@
     `;
   }
 
-  // ---------- Modals (Sync, Ticket Viewer, Flashcard) ----------
+  // ---------- Modals ----------
   function openModal(id) {
     const el = document.getElementById(id);
     if (el) el.classList.add("open");
@@ -926,7 +850,7 @@
   }
 
   function applyImportedSyncObject(obj) {
-    if (!obj || typeof obj !== "object") throw new Error("无效的同步数据");
+    if (!obj || typeof obj !== "object") throw new Error("Invalid sync object");
     state.customMeals = { ...state.customMeals, ...(obj.meals || {}) };
     state.dayMemos = { ...state.dayMemos, ...(obj.memos || {}) };
     state.checklist = { ...state.checklist, ...(obj.checks || {}) };
@@ -950,30 +874,30 @@
     let qrHtml = "";
     try {
       qrHtml = window.MiniQR.renderSVG(syncText, 3);
-    } catch (err) {
-      qrHtml = `<div class="tip-box" style="color:var(--urgent);">内容较长超出单张二维码容量，请使用下方「复制同步口令」或「导出 JSON 文件」。</div>`;
+    } catch {
+      qrHtml = `<div class="small-note" style="color:var(--orange);">内容超出二维码容量，请改用「复制口令」或「导出 JSON 备份」。</div>`;
     }
 
     body.innerHTML = `
       <p class="small-note" style="margin-top:0;">
-        无需注册账号或服务器！你在电脑上修改了<strong>自定义餐厅、每日备忘、清单勾选或 Plan B</strong> 后，可直接让手机扫码或粘贴口令把改动带过去。（注：车票 PDF/截图出于体积与安全仅保留在各自本机中。）
+        无需注册账号。修改自定义餐厅、备忘、清单勾选或 Plan B 后，手机扫码或粘贴口令即可合并数据（车票附件文件仅存各自本机）。
       </p>
 
-      <label class="check-item" style="margin-bottom:12px;">
+      <label class="check-row" style="border-top:1px solid var(--line); margin-bottom:10px;">
         <input id="sync-include-secrets" type="checkbox" ${includeSecrets ? "checked" : ""} />
         <div>
-          <div style="font-weight:700; font-size:0.9rem;">同时携带车票预订号与酒店确认号</div>
-          <div class="small-note">默认关闭；仅在确认将同步链接发给自己手机时勾选</div>
+          <div style="font-weight:700; font-size:0.86rem;">同时包含车票预订号与酒店确认号</div>
+          <div class="small-note">默认关闭；仅发给自己设备时勾选</div>
         </div>
       </label>
 
       ${
         !isHttp
-          ? `<div class="field-group" style="margin-bottom:12px;">
-               <label>当前是本地离线文件（file://），填入你部署后的网址可生成手机扫码直达链接（选填）：</label>
+          ? `<div class="field-group" style="margin-bottom:10px;">
+               <label>当前为本地离线文件（file://），填入已部署网址可生成扫码直达链接（选填）：</label>
                <div style="display:flex; gap:8px;">
-                 <input id="sync-deploy-base" class="input" placeholder="例如：https://你的名字.github.io/tvr/" value="${escapeHtml(savedBase)}" />
-                 <button id="btn-save-deploy-base" class="btn" type="button">保存</button>
+                 <input id="sync-deploy-base" class="input" placeholder="https://用户名.github.io/tvr/" value="${escapeHtml(savedBase)}" />
+                 <button id="btn-save-deploy-base" class="btn-flat" type="button">保存</button>
                </div>
              </div>`
           : ""
@@ -981,27 +905,25 @@
 
       <div class="qr-frame">${qrHtml}</div>
       <div class="small-note" style="text-align:center;">
-        ${effectiveBase ? "📱 用手机相机直接扫上方二维码，自动打开网页并合并最新改动！" : "📋 当前生成的是同步口令，点下方复制并贴到手机端网页「粘贴口令导入」即可。"}
+        ${effectiveBase ? "用手机相机扫描二维码即可打开并合并改动" : "当前为离线同步口令，复制后粘贴到手机端导入"}
       </div>
 
-      <div class="btn-row" style="justify-content:center;">
-        <button class="btn btn-primary" type="button" data-copy="${escapeHtml(syncText)}" data-copy-label="${effectiveBase ? "同步链接" : "同步口令"}">
-          📋 复制${effectiveBase ? "同步链接" : "同步口令"}
+      <div class="action-row" style="justify-content:center;">
+        <button class="btn-flat btn-orange" type="button" data-copy="${escapeHtml(syncText)}" data-copy-label="${effectiveBase ? "同步链接" : "同步口令"}">
+          复制${effectiveBase ? "同步链接" : "同步口令"}
         </button>
-        <button id="btn-export-json" class="btn" type="button">💾 导出 JSON 完整备份</button>
-        <label class="btn" style="cursor:pointer;">
-          📂 导入 JSON 备份
+        <button id="btn-export-json" class="btn-flat" type="button">导出 JSON 备份</button>
+        <label class="btn-flat" style="cursor:pointer;">
+          导入 JSON
           <input id="input-import-json" type="file" accept="application/json,.json" class="hidden" />
         </label>
       </div>
 
-      <hr style="border:none; border-top:1px solid var(--border); margin:16px 0;" />
-
-      <div class="field-group">
-        <label>📥 在这台设备上导入来自另一端的「同步链接 / TVR_SYNC 口令」：</label>
+      <div class="field-group" style="margin-top:14px; padding-top:12px; border-top:1px solid var(--line);">
+        <label>粘贴来自另一端的同步链接或 TVR_SYNC 口令：</label>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <input id="input-paste-sync" class="input" style="flex:1; min-width:200px;" placeholder="粘贴 https://...#sync=... 或 TVR_SYNC:..." />
-          <button id="btn-apply-paste-sync" class="btn btn-green" type="button">立即合并导入</button>
+          <input id="input-paste-sync" class="input" style="flex:1; min-width:180px;" placeholder="https://...#sync=... 或 TVR_SYNC:..." />
+          <button id="btn-apply-paste-sync" class="btn-flat btn-black" type="button">合并导入</button>
         </div>
       </div>
     `;
@@ -1014,14 +936,14 @@
     const title = document.getElementById("ticket-modal-title");
     if (!body || !tr) return;
 
-    title.textContent = `🎫 ${tr.routeCn}（${tr.depTime}）`;
-    body.innerHTML = `<div class="tip-box">正在从本机票夹读取电子车票…</div>`;
+    title.textContent = `${tr.trainNumber} · ${tr.routeCn}`;
+    body.innerHTML = `<div class="small-note">正在读取本机车票…</div>`;
     openModal("ticket-modal");
 
     try {
       const rec = await getTicketRecord(trainId);
       if (!rec) {
-        body.innerHTML = `<div class="tip-box">本机尚未上传此段车票，请前往「Amtrak 车票夹」上传 PDF 或截图。</div>`;
+        body.innerHTML = `<div class="small-note">本机尚未绑定车票文件，请进入「工具箱 → Amtrak 车票」上传 PDF 或截图。</div>`;
         return;
       }
       const blob = new Blob([rec.data], { type: rec.fileType || "application/octet-stream" });
@@ -1034,33 +956,31 @@
       body.innerHTML = `
         <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:10px;">
           <div>
-            <strong>${escapeHtml(tMeta.trainNo || tr.matchedTrain)}</strong>
-            ${tMeta.confCode ? ` · 预订号：<strong>${escapeHtml(tMeta.confCode)}</strong>` : ""}
+            <strong>${escapeHtml(tMeta.trainNo || tr.trainNumber)}</strong>
+            ${tMeta.confCode ? ` · 预订号 <strong>${escapeHtml(tMeta.confCode)}</strong>` : ""}
             ${tMeta.carSeat ? ` · ${escapeHtml(tMeta.carSeat)}` : ""}
           </div>
           <div style="display:flex; gap:8px;">
             ${
               tMeta.confCode
-                ? `<button class="btn" type="button" data-copy="${escapeHtml(tMeta.confCode)}" data-copy-label="预订号">📋 复制预订号</button>`
+                ? `<button class="btn-flat" type="button" data-copy="${escapeHtml(tMeta.confCode)}" data-copy-label="预订号">复制预订号</button>`
                 : ""
             }
-            <a class="btn btn-amtrak" href="${blobUrl}" target="_blank" rel="noopener noreferrer" download="${escapeHtml(rec.fileName)}">
-              ⬇️ 下载 / 新标签全屏看
-            </a>
+            <a class="btn-flat btn-orange" href="${blobUrl}" target="_blank" rel="noopener noreferrer" download="${escapeHtml(rec.fileName)}">下载 / 新窗口查看</a>
           </div>
         </div>
         <div class="ticket-preview-wrap">
           ${
             isImage
-              ? `<img src="${blobUrl}" alt="Amtrak 电子车票 ${escapeHtml(rec.fileName)}" />`
+              ? `<img src="${blobUrl}" alt="Amtrak 电子票" />`
               : isPdf
               ? `<iframe src="${blobUrl}" title="Amtrak 电子票 PDF"></iframe>`
-              : `<div class="tip-box">已保存文件 ${escapeHtml(rec.fileName)}，请点击上方按钮下载打开。</div>`
+              : `<div class="small-note">已保存 ${escapeHtml(rec.fileName)}，请点击上方按钮打开。</div>`
           }
         </div>
       `;
     } catch {
-      body.innerHTML = `<div class="tip-box">读取本地车票失败，请重新上传。</div>`;
+      body.innerHTML = `<div class="small-note">读取本机车票失败，请重新上传。</div>`;
     }
   }
 
@@ -1070,13 +990,13 @@
     if (!hc || !body) return;
     body.innerHTML = `
       <div class="flashcard-zoom">
-        <div style="font-size:0.86rem; color:#F4A27E; font-weight:700;">${escapeHtml(hc.cn)}</div>
+        <div style="font-size:0.84rem; color:var(--orange); font-weight:700;">${escapeHtml(hc.cn)}</div>
         <div class="zoom-en">${escapeHtml(hc.en)}</div>
-        <div style="font-size:0.84rem; color:#CBD5E1;">${escapeHtml(hc.phoneticNote)}</div>
+        <div style="font-size:0.82rem; color:#BDBDBD;">${escapeHtml(hc.phoneticNote)}</div>
       </div>
-      <div class="btn-row" style="justify-content:flex-end;">
-        <button class="btn" type="button" data-copy="${escapeHtml(hc.en)}" data-copy-label="英文句子">📋 复制英文</button>
-        <button class="btn btn-primary" type="button" data-close-modal="flashcard-modal">关闭</button>
+      <div class="action-row" style="justify-content:flex-end;">
+        <button class="btn-flat" type="button" data-copy="${escapeHtml(hc.en)}" data-copy-label="英文句子">复制英文</button>
+        <button class="btn-flat btn-black" type="button" data-close-modal="flashcard-modal">关闭</button>
       </div>
     `;
     openModal("flashcard-modal");
@@ -1092,19 +1012,40 @@
       const obj = JSON.parse(jsonStr);
       applyImportedSyncObject(obj);
       history.replaceState(null, "", location.pathname + location.search);
-      showToast("✨ 已成功接收并合并来自另一设备的同步数据！");
-    } catch (err) {
-      console.error("Failed to parse sync hash:", err);
-      showToast("同步链接解析失败，请重新生成或改用 JSON 导入");
+      showToast("已接收并合并同步数据");
+    } catch {
+      showToast("同步链接解析失败");
     }
   }
 
   // ---------- Event Delegation ----------
   function bindEvents() {
     document.addEventListener("click", (e) => {
+      // Toolbox dropdown toggle
+      if (e.target.closest("#btn-toolbox")) {
+        e.stopPropagation();
+        setToolboxOpen(!toolboxOpen);
+        return;
+      }
+
+      // Close toolbox when clicking outside
+      if (toolboxOpen && !e.target.closest("#toolbox-menu")) {
+        setToolboxOpen(false);
+      }
+
+      if (e.target.closest("#btn-home")) {
+        state.activeTab = "itinerary";
+        setToolboxOpen(false);
+        saveState();
+        renderCurrentView();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
       const tabBtn = e.target.closest("[data-tab]");
       if (tabBtn) {
         state.activeTab = tabBtn.dataset.tab;
+        setToolboxOpen(false);
         saveState();
         renderCurrentView();
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1116,21 +1057,15 @@
         state.activeDayId = dayBtn.dataset.day;
         state.activeTab = "itinerary";
         editingMealSlotId = null;
+        setToolboxOpen(false);
         saveState();
         renderCurrentView();
         window.scrollTo({ top: 0, behavior: "smooth" });
         return;
       }
 
-      if (e.target.closest("#btn-mom-mode")) {
-        state.momMode = !state.momMode;
-        saveState();
-        applyMomMode();
-        showToast(state.momMode ? "已开启大字阅读模式" : "已恢复标准字体");
-        return;
-      }
-
-      if (e.target.closest("#btn-open-sync") || e.target.closest("#mobile-sync-tab")) {
+      if (e.target.closest("#btn-open-sync")) {
+        setToolboxOpen(false);
         renderSyncModalBody(false);
         openModal("sync-modal");
         return;
@@ -1173,13 +1108,37 @@
       if (editHotelBtn) {
         const hId = editHotelBtn.dataset.editHotelConf;
         const curr = (state.hotelMeta[hId] && state.hotelMeta[hId].confCode) || "";
-        const val = window.prompt("输入酒店确认号（仅保存在你当前设备本地，留空可清除）：", curr);
+        const val = window.prompt("输入酒店确认号（仅存当前设备本地，留空清除）：", curr);
         if (val !== null) {
           state.hotelMeta[hId] = { ...(state.hotelMeta[hId] || {}), confCode: val.trim() };
           saveState();
           renderCurrentView();
-          showToast(val.trim() ? "已保存酒店确认号" : "已清除酒店确认号");
+          showToast(val.trim() ? "已记录酒店确认号" : "已清除酒店确认号");
         }
+        return;
+      }
+
+      const toggleAdviceBtn = e.target.closest("[data-toggle-advice]");
+      if (toggleAdviceBtn) {
+        const eid = toggleAdviceBtn.dataset.toggleAdvice;
+        expandedAdvice[eid] = !expandedAdvice[eid];
+        renderCurrentView();
+        return;
+      }
+
+      const toggleRecosBtn = e.target.closest("[data-toggle-recos]");
+      if (toggleRecosBtn) {
+        const sid = toggleRecosBtn.dataset.toggleRecos;
+        expandedRecos[sid] = !expandedRecos[sid];
+        renderCurrentView();
+        return;
+      }
+
+      const toggleMemoBtn = e.target.closest("[data-toggle-memo]");
+      if (toggleMemoBtn) {
+        const did = toggleMemoBtn.dataset.toggleMemo;
+        expandedMemos[did] = !expandedMemos[did];
+        renderCurrentView();
         return;
       }
 
@@ -1202,7 +1161,7 @@
         editingMealSlotId = null;
         saveState();
         renderCurrentView();
-        showToast("已恢复未选状态");
+        showToast("已清除已选餐厅");
         return;
       }
 
@@ -1239,6 +1198,7 @@
       const gotoVaultBtn = e.target.closest("[data-goto-vault]");
       if (gotoVaultBtn) {
         state.activeTab = "tickets";
+        setToolboxOpen(false);
         saveState();
         renderCurrentView();
         const card = document.getElementById(`vault-${gotoVaultBtn.dataset.gotoVault}`);
@@ -1248,7 +1208,7 @@
 
       const delTicketBtn = e.target.closest("[data-del-ticket]");
       if (delTicketBtn) {
-        if (window.confirm("确定从本机票夹删除这段电子票附件吗？")) {
+        if (window.confirm("确定从本机移除该电子票附件吗？")) {
           deleteTicketFile(delTicketBtn.dataset.delTicket);
         }
         return;
@@ -1275,7 +1235,7 @@
           localStorage.setItem(DEPLOY_BASE_KEY, inp.value.trim());
           const chk = document.getElementById("sync-include-secrets");
           renderSyncModalBody(Boolean(chk && chk.checked));
-          showToast("已保存部署网址，二维码已更新");
+          showToast("已保存网址并更新二维码");
         }
         return;
       }
@@ -1285,10 +1245,10 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `美东旅行助手备份_${new Date().toISOString().slice(0, 10)}.json`;
+        a.download = `美东行程备份_${new Date().toISOString().slice(0, 10)}.json`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast("已导出 JSON 备份文件");
+        showToast("已导出 JSON 备份");
         return;
       }
 
@@ -1306,9 +1266,9 @@
           const obj = JSON.parse(decodeBase64Url(token.trim()));
           applyImportedSyncObject(obj);
           closeModal("sync-modal");
-          showToast("✨ 已成功合并同步数据！");
+          showToast("已成功合并同步数据");
         } catch {
-          showToast("口令格式有误，请确认完整粘贴");
+          showToast("口令格式有误");
         }
       }
     });
@@ -1330,7 +1290,7 @@
         editingMealSlotId = null;
         saveState();
         renderCurrentView();
-        showToast(`已保存今日餐厅：${name}`);
+        showToast(`已保存餐厅：${name}`);
       }
     });
 
@@ -1367,10 +1327,9 @@
             const obj = JSON.parse(txt);
             state = { ...structuredCloneCompat(defaultState), ...obj };
             saveState();
-            applyMomMode();
             renderCurrentView();
             closeModal("sync-modal");
-            showToast("✨ 已导入 JSON 备份文件");
+            showToast("已导入 JSON 备份");
           } catch {
             showToast("JSON 文件格式无效");
           }
@@ -1390,8 +1349,6 @@
   }
 
   // Boot
-  updateCountdown();
-  applyMomMode();
   bindEvents();
   checkIncomingSyncHash();
   renderCurrentView();

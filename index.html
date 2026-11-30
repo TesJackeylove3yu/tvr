@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#1C2536" />
+  <meta name="theme-color" content="#111111" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>美东暖冬母女行 · 一站式旅行助手 (2026.12.18–24)</title>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+  <title>美东行程 · 12.18–24</title>
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="apple-touch-icon" href="./icons/icon.svg" />
   <link rel="manifest" href="./manifest.webmanifest" />
@@ -15,88 +15,42 @@
 <body>
   <header class="top-bar">
     <div class="top-bar-inner">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">🚆</div>
-        <div class="brand-text">
-          <h1 class="brand-title">美东暖冬母女行</h1>
-          <p class="brand-sub">12/18–24 · DC → 费城 → 波士顿</p>
-        </div>
-      </div>
+      <button id="btn-home" class="brand-btn" type="button">
+        <span class="brand-title">美东行程</span>
+        <span class="brand-sub">12.18 — 12.24</span>
+      </button>
 
       <div class="top-actions">
-        <span id="countdown-pill" class="countdown-pill">计算倒计时…</span>
-        <button id="btn-mom-mode" class="icon-btn" type="button" title="放大字体方便妈妈阅读">
-          <span>🔍</span><span class="btn-label-desktop">大字模式</span>
-        </button>
-        <button id="btn-open-sync" class="icon-btn" type="button" title="电脑手机扫码同步或导出备份">
-          <span>📲</span><span class="btn-label-desktop">扫码同步</span>
-        </button>
+        <div class="toolbox-wrap">
+          <button id="btn-toolbox" class="top-text-btn" type="button" aria-expanded="false" aria-controls="toolbox-menu">
+            工具箱
+          </button>
+          <div id="toolbox-menu" class="toolbox-menu hidden" role="menu">
+            <button type="button" class="toolbox-item" data-tab="tickets" role="menuitem">Amtrak 车票</button>
+            <button type="button" class="toolbox-item" data-tab="tools" role="menuitem">交通与清单</button>
+            <button type="button" class="toolbox-item" data-tab="help" role="menuitem">英文求助卡</button>
+            <button type="button" class="toolbox-item toolbox-back hidden" id="btn-back-itinerary" data-tab="itinerary" role="menuitem">返回每日行程</button>
+          </div>
+        </div>
+        <button id="btn-open-sync" class="top-text-btn" type="button">同步</button>
       </div>
     </div>
   </header>
 
-  <div class="app-shell">
-    <!-- Desktop Sticky Sidebar -->
-    <aside class="sidebar" aria-label="主导航">
-      <div class="nav-card">
-        <div class="sidebar-label">功能模块</div>
-        <button class="nav-item active" data-tab="itinerary" type="button">
-          <span>📅</span><span>每日行程与导航</span>
-          <span class="nav-badge">7天</span>
-        </button>
-        <button class="nav-item" data-tab="tickets" type="button">
-          <span>🎫</span><span>Amtrak 车票夹</span>
-          <span class="nav-badge">3段</span>
-        </button>
-        <button class="nav-item" data-tab="tools" type="button">
-          <span>🧳</span><span>抢票 · 交通 · 天气清单</span>
-        </button>
-        <button class="nav-item" data-tab="help" type="button">
-          <span>🗣️</span><span>大字英文求助卡</span>
-        </button>
-      </div>
+  <main class="main-wrap">
+    <div id="main-content" class="content-stack"></div>
+  </main>
 
-      <div id="sidebar-days-wrap" class="sidebar-days">
-        <div class="sidebar-label">按天切换（12/18–24）</div>
-        <div id="sidebar-days-list" class="day-nav-list"></div>
-      </div>
-    </aside>
-
-    <!-- Main Workspace -->
-    <main class="main-area">
-      <!-- Mobile Horizontal Day Switcher -->
-      <div id="mobile-day-strip" class="mobile-day-strip" aria-label="每日切换"></div>
-
-      <!-- Dynamic Tab Content -->
-      <div id="main-content" class="section-stack"></div>
-    </main>
-  </div>
-
-  <!-- Mobile Bottom Tab Bar -->
-  <nav class="mobile-bottom-nav" aria-label="手机底部导航">
-    <button class="mobile-tab active" data-tab="itinerary" type="button">
-      <span class="tab-icon">📅</span><span>每日行程</span>
-    </button>
-    <button class="mobile-tab" data-tab="tickets" type="button">
-      <span class="tab-icon">🎫</span><span>Amtrak票</span>
-    </button>
-    <button class="mobile-tab" data-tab="tools" type="button">
-      <span class="tab-icon">🧳</span><span>交通清单</span>
-    </button>
-    <button class="mobile-tab" data-tab="help" type="button">
-      <span class="tab-icon">🗣️</span><span>求助卡</span>
-    </button>
-    <button id="mobile-sync-tab" class="mobile-tab" type="button">
-      <span class="tab-icon">📲</span><span>同步</span>
-    </button>
+  <nav class="bottom-day-bar" aria-label="按天切换">
+    <div id="bottom-day-list" class="bottom-day-inner"></div>
   </nav>
 
   <!-- Sync & Backup Modal -->
   <div id="sync-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sync-modal-title">
     <div class="modal-panel">
       <div class="modal-header">
-        <h3 id="sync-modal-title">📲 手机 / 电脑跨端同步与备份</h3>
-        <button class="icon-btn" type="button" data-close-modal="sync-modal">✕</button>
+        <h3 id="sync-modal-title">跨端同步与备份</h3>
+        <button class="btn-flat" type="button" data-close-modal="sync-modal">关闭</button>
       </div>
       <div id="sync-modal-body"></div>
     </div>
@@ -106,8 +60,8 @@
   <div id="ticket-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ticket-modal-title">
     <div class="modal-panel large">
       <div class="modal-header">
-        <h3 id="ticket-modal-title">🎫 本地电子车票</h3>
-        <button class="icon-btn" type="button" data-close-modal="ticket-modal">✕</button>
+        <h3 id="ticket-modal-title">本地电子车票</h3>
+        <button class="btn-flat" type="button" data-close-modal="ticket-modal">关闭</button>
       </div>
       <div id="ticket-modal-body"></div>
     </div>
@@ -117,8 +71,8 @@
   <div id="flashcard-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="flashcard-modal-title">
     <div class="modal-panel">
       <div class="modal-header">
-        <h3 id="flashcard-modal-title">🗣️ 大字求助展示卡</h3>
-        <button class="icon-btn" type="button" data-close-modal="flashcard-modal">✕</button>
+        <h3 id="flashcard-modal-title">英文求助卡</h3>
+        <button class="btn-flat" type="button" data-close-modal="flashcard-modal">关闭</button>
       </div>
       <div id="flashcard-modal-body"></div>
     </div>

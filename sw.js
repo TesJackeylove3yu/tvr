@@ -1,4 +1,4 @@
-const CACHE_NAME = "us-east-trip-v2";
+const CACHE_NAME = "us-east-trip-v3";
 const ASSETS = [
   "./",
   "./index.html",
@@ -24,7 +24,6 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Network-first for same-origin requests so updates show immediately online, falling back to cache offline
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
