@@ -1,0 +1,17 @@
+{
+  "name": "美东暖冬母女行 · 一站式旅行助手",
+  "short_name": "美东旅行助手",
+  "description": "2026年12月18–24日 DC → 费城 → 波士顿 双端一站式旅行日程、Google Maps 导航、Amtrak 票夹与工具箱",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#FAF7F2",
+  "theme_color": "#1C2536",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
